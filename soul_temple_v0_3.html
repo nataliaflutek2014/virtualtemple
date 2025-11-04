@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Виртуальный Храм Души — v0.3</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    html, body { height: 100%; background: #000; }
+    body { margin: 0; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+  <script>
+  const { useEffect, useRef, useState } = React;
+
+  const BREATH_PRESETS = {
+    "4/7/9 (глубокое)": { inhale: 4, hold: 7, exhale: 9 },
+    "3/4/8 (успокоение)": { inhale: 3, hold: 4, exhale: 8 },
+    "2/2/4 (мягкое)": { inhale: 2, hold: 2, exhale: 4 },
+  };
+
+  function SoulTemple() {
+    const canvasRef = useRef(null);
+    const rafRef = useRef(null);
+
+    // Audio: noise only
+    const audioCtxRef = useRef(null);
+    const masterGainRef = useRef(null);
+    const noiseRef = useRef(null);
+    const noiseGainRef = useRef(null);
+
+    const [started, setStarted] = useState(false);
+    const [scene, setScene] = useState("light");
+    const [presetKey, setPresetKey] = useState("4/7/9 (глубокое)");
+    const [phase, setPhase] = useState("inhale");
+    const [phaseProgress, setPhaseProgress] = useState(0);
+    const [tempoScale, setTempoScale] = useState(1);
+    const [muted, setMuted] = useState(false);
+
+    useEffect(() => {
+      let mounted = true;
+      const { inhale, hold, exhale } = BREATH_PRESETS[presetKey];
+      const phaseOrder = ["inhale", "hold", "exhale"];
+      let idx = 0;
+      let start = performance.now();
+      const dur = (p) => ({ inhale, hold, exhale }[p]) * 1000 / tempoScale;
+
+      function step(now) {
+        if (!mounted) return;
+        const currentPhase = phaseOrder[idx];
+        const elapsed = now - start;
+        const duration = dur(currentPhase);
+        const t = Math.min(1, elapsed / duration);
+        setPhase(currentPhase);
+        setPhaseProgress(t);
+        if (elapsed >= duration) {
+          idx = (idx + 1) % phaseOrder.length;
+          start = now;
+        }
+        rafRef.current = requestAnimationFrame(step);
+      }
+      rafRef.current = requestAnimationFrame(step);
+      return () => {
+        mounted = false;
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      };
+    }, [presetKey, tempoScale]);
+
+    const initAudio = async () => {
+      if (started) return;
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Ctx();
+      audioCtxRef.current = ctx;
+
+      const master = ctx.createGain();
+      master.gain.value = 0.0;
+      master.connect(ctx.destination);
+      masterGainRef.current = master;
+
+      // White noise only
+      const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.4;
+      const noise = ctx.createBufferSource();
+      noise.buffer = noiseBuffer;
+      noise.loop = true;
+      const nGain = ctx.createGain();
+      nGain.gain.value = 0.0;
+      noise.connect(nGain).connect(master);
+      noise.start();
+
+      noiseRef.current = noise;
+      noiseGainRef.current = nGain;
+
+      setStarted(true);
+    };
+
+    useEffect(() => {
+      const ctx = audioCtxRef.current;
+      if (!ctx || !masterGainRef.current) return;
+      const master = masterGainRef.current;
+      const now = ctx.currentTime;
+
+      const targetMaster = (muted || scene === "silence") ? 0.0 : 0.25;
+      master.gain.cancelScheduledValues(now);
+      master.gain.linearRampToValueAtTime(targetMaster, now + 0.2);
+
+      let env = 0;
+      if (phase === "inhale") env = phaseProgress;
+      else if (phase === "hold") env = 1;
+      else env = 1 - phaseProgress;
+
+      const noiseGain = noiseGainRef.current;
+      if (noiseGain) {
+        const base = scene === "silence" ? 0 : (scene === "water" || scene === "forest") ? 0.25 : 0.12;
+        const n = base * (0.3 + 0.7 * env);
+        noiseGain.gain.setTargetAtTime(scene === "silence" ? 0 : n, now, 0.05);
+      }
+    }, [phase, phaseProgress, scene, muted]);
+
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      let running = true;
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+
+      // Breath fireflies
+      let fireflies = [];
+      let shooting = null; // shooting star
+
+      function seedFireflies() {
+        fireflies = Array.from({ length: 60 }, () => ({
+          angle: Math.random() * Math.PI * 2,
+          radius: 20 + Math.random() * Math.min(canvas.clientWidth, canvas.clientHeight) * 0.25,
+          speed: 0.2 + Math.random() * 0.6,
+          drift: (Math.random() - 0.5) * 0.003,
+        }));
+      }
+
+      function resize() {
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        seedFireflies();
+      }
+
+      function hsv(h, s, v) {
+        const f = (n, k = (n + h / 60) % 6) => v - v * s * Math.max(Math.min(k, 4 - k, 1), 0);
+        const r = Math.round(f(5) * 255);
+        const g = Math.round(f(3) * 255);
+        const b = Math.round(f(1) * 255);
+        return `rgb(${r},${g},${b})`;
+      }
+
+      resize();
+      window.addEventListener("resize", resize);
+
+      function draw(now) {
+        if (!running) return;
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        const env = (phase === "inhale") ? phaseProgress : (phase === "hold" ? 1 : 1 - phaseProgress);
+
+        const sceneHue = { light:45, water:195, forest:120, cosmos:260, silence:0, self:300 };
+        const hue = sceneHue[scene];
+        const sat = scene === "silence" ? 0.02 : 0.25 + env * 0.35;
+        const val = 0.2 + env * 0.35;
+
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, hsv(hue, sat, Math.min(1, val + 0.15)));
+        grad.addColorStop(1, hsv((hue + 20) % 360, sat * 0.8, Math.max(0.05, val - 0.05)));
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        const cx = w / 2;
+        const cy = h / 2;
+        const maxR = Math.min(w, h) * (scene === "self" ? 0.45 : 0.6);
+        const rings = scene === "cosmos" ? 7 : 5;
+        for (let i = 0; i < rings; i++) {
+          const p = (i / rings + env * 0.25) % 1;
+          const r = (0.15 + p * 0.85) * maxR;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          const alpha = scene === "silence" ? 0.05 : 0.08 + env * 0.12;
+          ctx.strokeStyle = `rgba(255,255,255,${alpha * (1 - i / rings)})`;
+          ctx.lineWidth = 1 + env * 2;
+          ctx.stroke();
+        }
+
+        // Fireflies (live element)
+        const dir = (phase === "exhale") ? -1 : 1;
+        for (let i = 0; i < fireflies.length; i++) {
+          const f = fireflies[i];
+          f.angle += f.drift;
+          f.radius += dir * f.speed * (0.4 + env * 1.2);
+          const rmin = 18;
+          const rmax = Math.min(w, h) * 0.48;
+          if (f.radius < rmin) f.radius = rmin + Math.random() * 10;
+          if (f.radius > rmax) f.radius = rmax - Math.random() * 10;
+          const x = cx + Math.cos(f.angle) * f.radius;
+          const y = cy + Math.sin(f.angle) * f.radius;
+          ctx.beginPath();
+          ctx.arc(x, y, 1.2 + env * 1.6, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255,255,255,${0.05 + env * 0.08})`;
+          ctx.fill();
+        }
+
+        if (scene === "self") {
+          const lines = 24;
+          for (let i = 0; i < lines; i++) {
+            const ph = i / lines;
+            const amp = 12 + env * 24;
+            ctx.beginPath();
+            for (let x = 0; x < w; x += 6) {
+              const y = cy + Math.sin((x * 0.01) + ph * Math.PI * 2 + now * 0.0015) * (amp + Math.sin(now * 0.001 + ph) * 6);
+              if (x === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = `rgba(255,255,255,${0.06 + env * 0.08})`;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
+
+        if (scene === "water") {
+          const dots = 120;
+          for (let i = 0; i < dots; i++) {
+            const x = (Math.sin(now * 0.0007 + i) * 0.5 + 0.5) * w;
+            const y = (Math.cos(now * 0.0009 + i * 1.3) * 0.5 + 0.5) * h;
+            const a = 0.04 + env * 0.06;
+            ctx.fillStyle = `rgba(255,255,255,${a})`;
+            ctx.beginPath();
+            ctx.arc(x, y, 1.2 + env * 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        if (scene === "forest") {
+          const bars = 70;
+          for (let i = 0; i < bars; i++) {
+            const x = (i + 0.5) * (w / bars);
+            const hBar = (0.1 + Math.sin(now * 0.001 + i) * 0.05 + env * 0.35) * h;
+            ctx.fillStyle = `rgba(255,255,255,${0.03 + env * 0.06})`;
+            ctx.fillRect(x - 1, h - hBar, 2, hBar);
+          }
+        }
+
+        if (scene === "cosmos") {
+          const stars = 260;
+          const positions = [];
+          for (let i = 0; i < stars; i++) {
+            const x = ((i * 1583) % w) + ((i * 37) % 3);
+            const y = ((i * 997) % h) + ((i * 19) % 3);
+            positions.push({ x, y });
+            const twinkle = 0.03 + Math.abs(Math.sin(now * 0.001 + i * 0.7)) * 0.08 * (0.6 + 0.4 * env);
+            ctx.fillStyle = `rgba(255,255,255,${twinkle})`;
+            ctx.fillRect(x, y, 1, 1);
+          }
+          if (phase === "hold") {
+            ctx.strokeStyle = `rgba(255,255,255,${0.06 + env * 0.08})`;
+            ctx.lineWidth = 0.7;
+            for (let i = 0; i < positions.length; i += 25) {
+              const a = positions[i];
+              const b = positions[(i + 7) % positions.length];
+              const c = positions[(i + 13) % positions.length];
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.lineTo(c.x, c.y);
+              ctx.stroke();
+            }
+          }
+          if (!shooting && Math.random() < 0.01) {
+            const fromTop = Math.random() < 0.5;
+            shooting = {
+              x: Math.random() * w,
+              y: fromTop ? -10 : Math.random() * h,
+              vx: -2 - Math.random() * 3,
+              vy: 1 + Math.random() * 2,
+              life: 1.2,
+            };
+          }
+          if (shooting) {
+            const s = shooting;
+            ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(s.x, s.y);
+            ctx.lineTo(s.x - s.vx * 6, s.y - s.vy * 6);
+            ctx.stroke();
+            s.x += s.vx * (1.5 + env);
+            s.y += s.vy * (1.2 + env * 0.5);
+            s.life -= 0.02;
+            if (s.life <= 0 || s.x < -20 || s.y > h + 20) shooting = null;
+          }
+        }
+
+        requestAnimationFrame(draw);
+      }
+
+      requestAnimationFrame(draw);
+      return () => {
+        running = false;
+        window.removeEventListener("resize", resize);
+      };
+    }, [scene, phase, phaseProgress]);
+
+    return React.createElement(
+      "div",
+      { className: "relative w-full h-screen bg-black text-white" },
+      React.createElement("canvas", { ref: canvasRef, className: "absolute inset-0 w-full h-full" }),
+
+      React.createElement(
+        "div",
+        { className: "absolute inset-x-0 bottom-0 md:bottom-6 p-3 md:p-4" },
+        React.createElement(
+          "div",
+          { className: "mx-auto max-w-4xl rounded-2xl backdrop-blur-md bg-white/10 border border-white/15 shadow-xl" },
+          React.createElement(
+            "div",
+            { className: "flex flex-col md:flex-row gap-3 md:gap-4 items-stretch md:items-center p-3 md:p-4" },
+            !started
+              ? React.createElement(
+                  "button",
+                  { onClick: initAudio, className: "w-full md:w-auto px-5 py-3 rounded-xl bg-white text-black font-medium text-lg active:scale-[0.99]", "aria-label": "Войти в пространство" },
+                  "Войти в Храм"
+                )
+              : React.createElement(
+                  "div",
+                  { className: "grid grid-cols-2 md:grid-cols-6 gap-3 w-full" },
+                  React.createElement(
+                    "select",
+                    { className: "col-span-2 md:col-span-1 px-3 py-3 rounded-xl bg-white/80 text-black", value: scene, onChange: (e) => setScene(e.target.value), "aria-label": "Режим пространства" },
+                    React.createElement("option", { value: "light" }, "Свет"),
+                    React.createElement("option", { value: "water" }, "Вода"),
+                    React.createElement("option", { value: "forest" }, "Лес"),
+                    React.createElement("option", { value: "cosmos" }, "Космос"),
+                    React.createElement("option", { value: "self" }, "Встреча с собой"),
+                    React.createElement("option", { value: "silence" }, "Тишина"),
+                  ),
+                  React.createElement(
+                    "select",
+                    { className: "col-span-2 md:col-span-2 px-3 py-3 rounded-xl bg-white/80 text-black", value: presetKey, onChange: (e) => setPresetKey(e.target.value), "aria-label": "Режим дыхания" },
+                    Object.keys(BREATH_PRESETS).map((k) => React.createElement("option", { key: k, value: k }, k))
+                  ),
+                  React.createElement(
+                    "label",
+                    { className: "col-span-2 md:col-span-3 flex items-center gap-3 bg-white/80 text-black rounded-xl px-3 py-3" },
+                    React.createElement("span", { className: "whitespace-nowrap" }, "Темп"),
+                    React.createElement("input", { type: "range", min: 0.5, max: 1.5, step: 0.01, value: tempoScale, onChange: (e) => setTempoScale(parseFloat(e.target.value)), className: "w-full", "aria-label": "Скорость цикла дыхания" })
+                  ),
+                  React.createElement(
+                    "button",
+                    { onClick: () => setMuted((m) => !m), className: "col-span-2 md:col-span-1 px-4 py-3 rounded-xl bg-white text-black font-medium", "aria-label": muted ? "Включить звук" : "Выключить звук" },
+                    muted ? "Звук выкл." : "Звук вкл."
+                  )
+                ),
+            started &&
+              React.createElement(
+                "div",
+                { className: "w-full md:w-auto md:ml-auto flex items-center gap-3" },
+                React.createElement(
+                  "div",
+                  { className: "flex items-center gap-2 text-sm md:text-base" },
+                  React.createElement("span", { className: "opacity-80" }, "Фаза:"),
+                  React.createElement("span", { className: "font-medium" },
+                    phase === "inhale" ? "Вдох" : (phase === "hold" ? "Пауза" : "Выдох")
+                  )
+                ),
+                React.createElement(
+                  "div",
+                  { className: "flex-1 md:flex-none h-2 rounded-full bg-white/20 w-full md:w-40 overflow-hidden" },
+                  React.createElement("div", { className: "h-full bg-white/90", style: { width: Math.round(phaseProgress * 100) + "%" } })
+                )
+              )
+          )
+        )
+      ),
+
+      !started &&
+        React.createElement(
+          "div",
+          { className: "absolute top-0 inset-x-0 p-4 md:p-6 text-center text-white/90" },
+          React.createElement("p", { className: "text-sm md:text-base" }, "Нажмите «Войти в Храм», чтобы активировать звук и анимацию. На мобильных устройствах это необходимо из-за ограничений браузера.")
+        ),
+      React.createElement(
+        "div",
+        { className: "absolute top-3 left-3 md:top-6 md:left-6 px-3 py-1.5 rounded-full bg-white/10 border border-white/20 text-xs md:text-sm" },
+        "Виртуальный Храм Души"
+      )
+    );
+  }
+
+  const root = ReactDOM.createRoot(document.getElementById("app"));
+  root.render(React.createElement(SoulTemple));
+  </script>
+</body>
+</html>
